@@ -78,9 +78,10 @@ RUN make get_artifacts environment=$ENVIRONMENT
 # TODO(https://github.com/threshold-network/tbtc-v2/pull/1112): remove once
 # @keep-network/tbtc-v2 publishes Bridge/WalletProposalValidator/RedemptionWatchtower/
 # ReservationRouter (and the rest of the tbtc module's required_contracts) under the
-# `development` npm tag. Until then, `get_artifacts` fetches a tbtc-v2 package whose
-# Bridge/WalletProposalValidator/RedemptionWatchtower don't yet expose the reservation
-# methods this PR binds against, and has no ReservationRouter artifact at all.
+# `development`, `sepolia` and `mainnet` npm tags alike. Until then, `get_artifacts`
+# fetches a tbtc-v2 package whose Bridge/WalletProposalValidator/RedemptionWatchtower
+# don't yet expose the reservation methods the client binds against, and has no
+# ReservationRouter artifact at all.
 # Missing/stale reservation ABI methods are patched in at generate-time via the
 # vendored fallback artifacts in pkg/chain/ethereum/tbtc/gen/Makefile (see the
 # ReservationRouter.fallback-artifact.json rule and the patch-artifacts target) -
