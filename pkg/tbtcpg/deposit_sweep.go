@@ -237,8 +237,11 @@ func findDeposits(
 		// vault misses exactly the deposits that must not be swept
 		// after a vault rotation. IsReservedDeposit is the predicate
 		// WalletProposalValidator enforces. Skipped entirely when
-		// reservationsActive is false - see that parameter's doc comment
-		// - so a pre-reservations Bridge never receives the call.
+		// reservationsActive is false - see that parameter's doc comment.
+		// Reaching the activation block does not prove the Bridge has
+		// been upgraded: on a Bridge whose deployed code proves it
+		// predates reservations, IsReservedDeposit answers "not
+		// reserved" instead of failing.
 		if reservationsActive {
 			isReserved, err := chain.IsReservedDeposit(depositKey)
 			if err != nil {

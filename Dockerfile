@@ -78,15 +78,17 @@ RUN make get_artifacts environment=$ENVIRONMENT
 # TODO(https://github.com/threshold-network/tbtc-v2/pull/1112): remove once
 # @keep-network/tbtc-v2 publishes Bridge/WalletProposalValidator/RedemptionWatchtower/
 # ReservationRouter (and the rest of the tbtc module's required_contracts) under the
-# `development` npm tag. Until then, `get_artifacts` fetches a tbtc-v2 package whose
-# Bridge/WalletProposalValidator/RedemptionWatchtower don't yet expose the reservation
-# methods this PR binds against, and has no ReservationRouter artifact at all.
+# `development`, `sepolia` and `mainnet` npm tags alike. Until then, `get_artifacts`
+# fetches a tbtc-v2 package whose Bridge/WalletProposalValidator/RedemptionWatchtower
+# don't yet expose the reservation methods the client binds against, and has no
+# ReservationRouter artifact at all.
 # Missing/stale reservation ABI methods are patched in at generate-time via the
 # vendored fallback artifacts in pkg/chain/ethereum/tbtc/gen/Makefile (see the
 # ReservationRouter.fallback-artifact.json rule and the patch-artifacts target) -
-# see threshold-network/keep-core#4281. This only affects the tbtc module's
-# artifacts, and only for `environment=development` (PR CI) builds - sepolia/mainnet
-# builds and the beacon/ecdsa/threshold modules are untouched.
+# see threshold-network/keep-core#4281. The published `sepolia` and `mainnet`
+# packages predate the reservations build too, so this applies to every
+# environment, release builds included. It only affects the tbtc module's
+# artifacts - the beacon/ecdsa/threshold modules are untouched.
 
 # Need this to resolve imports in generated Ethereum commands.
 COPY ./config $APP_DIR/config

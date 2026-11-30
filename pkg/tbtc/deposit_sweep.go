@@ -439,7 +439,9 @@ func ValidateDepositSweepProposal(
 		// filter in the deposit-sweep coordination task: a follower must
 		// not co-sign a reserved-deposit sweep. Called for every deposit
 		// in the proposal, and only when reservationsActive is true - see
-		// that parameter's doc comment. A failure is a hard error: a
+		// that parameter's doc comment. On a Bridge that provably predates
+		// the reservation upgrade, where no deposit can be reserved, it
+		// returns false with a nil error. A failure is a hard error: a
 		// reserved status the client cannot read must never be treated as
 		// "not reserved".
 		IsReservedDeposit(depositKey *big.Int) (bool, error)

@@ -80,10 +80,12 @@ endef
 
 include ../../common/gen/Makefile
 
-# @keep-network/tbtc-v2@development on npm does not yet publish
-# ReservationRouter.json (threshold-network/keep-core#4281), which makes
-# `make generate` fail outright since nothing else can produce that
-# prerequisite. Fall back to a vendored copy - its ABI is byte-for-byte
+# @keep-network/tbtc-v2 on npm does not yet publish ReservationRouter.json
+# under any tag (threshold-network/keep-core#4281): `development` lacks it,
+# and the `sepolia` and `mainnet` packages predate the reservations build.
+# Without it `make generate` fails outright since nothing else can produce
+# that prerequisite, and release builds (environment=mainnet) cannot be made.
+# Fall back to a vendored copy - its ABI is byte-for-byte
 # the ABI already embedded in the committed bindings (re-derived from
 # ReservationRouterMetaData.ABI, with the "struct"/"enum"/"contract"
 # internalType prefix space abigen's metadata packer strips put back;
@@ -98,36 +100,32 @@ include ../../common/gen/Makefile
 # ReservationRouter.json whenever this vendored file is touched or
 # needs re-verification; see that target below for why it can't run as
 # part of this rule. This fallback only applies when the real artifact
-# is missing, and only in the `development` environment, which already
-# tolerates placeholder addresses (see the _address/% rule above).
-# Non-development builds still hard-fail if the real artifact is ever
-# missing there, since a real deployed address must never be
-# substituted silently.
+# is missing, so a package that publishes it is used as is. It applies in
+# every environment because it substitutes no address the client uses:
+# the ReservationRouter binding is attached to the Bridge address (router
+# calls reach the router through the Bridge fallback, see
+# reservationRouterBinding in pkg/chain/ethereum/tbtc.go), and gen.go
+# embeds no ReservationRouter address, so the zero address the fallback
+# carries only lands in the unused _address/ReservationRouter.
 # Remove this rule once tbtc-v2 publishes the real artifact upstream.
 ${artifacts_dir}/ReservationRouter.json:
-ifeq ($(environment), development)
 	@[ -f "$@" ] || { \
 		echo "ReservationRouter - artifact missing from ${npm_package_name}@${environment}, using vendored fallback (see threshold-network/keep-core#4281)"; \
 		cp ReservationRouter.fallback-artifact.json "$@"; \
 	}
-else
-	@[ -f "$@" ] || { echo "$@ does not exist!"; exit 1; }
-endif
-# @keep-network/tbtc-v2@development on npm does not publish
-# ReservationVault.json (not published in the npm package at all).
+# @keep-network/tbtc-v2 on npm does not publish ReservationVault.json
+# under any tag (not published in the npm package at all).
 # Fall back to a vendored copy containing only the view functions
-# needed by keep-core: inKindFeeDebtSat and tbtcToken.
-# Non-development builds hard-fail if the real artifact is ever
-# missing there.
+# needed by keep-core: inKindFeeDebtSat and tbtcToken. As for the
+# router, this holds in every environment: the client attaches the
+# ReservationVault binding at the vault address it reads from the
+# Bridge's reservation parameters at runtime, never at an address
+# taken from the artifact.
 ${artifacts_dir}/ReservationVault.json:
-ifeq ($(environment), development)
 	@[ -f "$@" ] || { \
 		echo "ReservationVault - artifact missing from ${npm_package_name}@${environment}, using vendored fallback (see threshold-network/keep-core#4281)"; \
 		cp ReservationVault.fallback-artifact.json "$@"; \
 	}
-else
-	@[ -f "$@" ] || { echo "$@ does not exist!"; exit 1; }
-endif
 # verify-vendored-fallback checks the vendored reservation fallback ABIs
 # and the ABI embedded in the committed generated Go bindings against
 # REAL compiled artifacts, catching drift that a round-trip check
@@ -219,9 +217,9 @@ verify-vendored-fallback:
 	$(call verify_abi,WalletProposalValidator binding ABI (abi/WalletProposalValidator.go),go run ./checkabi WalletProposalValidator validateReservationAnchorProposal validateReservationReanchorProposal,WalletProposalValidator,$(wallet_proposal_validator_reservation_abi),regenerate the bindings)
 	$(call verify_abi,ReservationVault binding ABI (abi/ReservationVault.go),go run ./checkabi ReservationVault inKindFeeDebtSat tbtcToken,ReservationVault,$(reservation_vault_abi),regenerate the bindings)
 
-# @keep-network/tbtc-v2@development on npm publishes Bridge.json and
-# WalletProposalValidator.json, but both are stale relative to the
-# reservation feature: they're missing isReservedDeposit (Bridge) and
+# @keep-network/tbtc-v2 on npm publishes Bridge.json and
+# WalletProposalValidator.json under every tag, but all of them are stale
+# relative to the reservation feature: they're missing isReservedDeposit (Bridge) and
 # validateReservationAnchorProposal/validateReservationReanchorProposal
 # (WalletProposalValidator), which the committed bindings already call
 # (threshold-network/keep-core#4281). Unlike ReservationRouter.json,
@@ -232,7 +230,8 @@ verify-vendored-fallback:
 # restored the same way as ReservationRouter's; verified by
 # round-tripping through the same abigen + keep-common generator
 # invocation, producing a clean `go build ./...`) before anything reads
-# the artifact. Only in `development`; only when the methods are
+# the artifact. In every environment, so that sepolia and mainnet
+# release builds compile; only when the methods are
 # missing, or present under the matching name but with a stale shape
 # (e.g. a pre-reservation-feature isReservedDeposit/
 # validateReservationAnchorProposal that happens to share a name with
@@ -240,12 +239,11 @@ verify-vendored-fallback:
 # name-only match is deliberately treated the same as missing, see the
 # shape checks below - so a real future npm publish with the correct
 # signatures makes this a no-op without needing to be removed first.
-# Non-development builds are untouched. Remove this whole block once
-# tbtc-v2 publishes the real methods upstream.
+# Remove this whole block once tbtc-v2 publishes the real methods
+# upstream.
 .PHONY: patch-artifacts
 check_artifacts: patch-artifacts
 patch-artifacts:
-ifeq ($(environment), development)
 	@jq -e '.abi[] | select(.name == "isReservedDeposit") | select((.inputs | length) == 1 and .inputs[0].type == "uint256" and (.outputs | length) == 1 and .outputs[0].type == "bool")' ${artifacts_dir}/Bridge.json >/dev/null 2>&1 || { \
 		echo "Bridge - artifact missing reservation methods (or isReservedDeposit has a stale signature), patching in vendored fallback (see threshold-network/keep-core#4281)"; \
 		jq --slurpfile extra Bridge.reservation-methods-fallback.json '.abi += $$extra[0]' ${artifacts_dir}/Bridge.json > ${artifacts_dir}/Bridge.json.patched && \
@@ -256,4 +254,3 @@ ifeq ($(environment), development)
 		jq --slurpfile extra WalletProposalValidator.reservation-methods-fallback.json '.abi += $$extra[0]' ${artifacts_dir}/WalletProposalValidator.json > ${artifacts_dir}/WalletProposalValidator.json.patched && \
 		mv ${artifacts_dir}/WalletProposalValidator.json.patched ${artifacts_dir}/WalletProposalValidator.json; \
 	}
-endif
