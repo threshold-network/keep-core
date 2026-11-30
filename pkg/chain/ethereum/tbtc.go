@@ -519,15 +519,25 @@ func (tc *TbtcChain) ReservationParameters() (
 // the deployment rather than about the error: no contract along the Bridge's
 // implementation chain carries the reservations-build dispatcher selector, and
 // the chain ends at a contract with no implementation of its own (see
-// reservationSurfaceAbsent). Any other failure - any failed read on a
-// reservations-build deployment, whatever the error's shape, and every
-// deployment whose code could not be read or classified - is returned as an
-// ordinary error, so the caller cannot mistake it for "reservations are not
-// live on-chain".
+// reservationSurfaceAbsent).
+//
+// The read also fails on a reservations-build Bridge whose reservation router
+// has not been set yet, because the fallback that serves the reservation
+// getters reverts until it is. When getReservationRouter() then reads the zero
+// address, no reservation vault can have been configured, so this method
+// returns false with a nil error, as for an unconfigured vault. Without this
+// case every upgraded client would refuse every sweep between the Bridge
+// upgrade and setReservationRouter.
+//
+// Any other failure - a failed read on a reservations-build deployment that
+// has a router, whatever the error's shape, a router that cannot be read, and
+// every deployment whose code could not be read or classified - is returned
+// as an ordinary error, so the caller cannot mistake it for "reservations are
+// not live on-chain".
 func (tc *TbtcChain) ReservationsVaultTrusted() (bool, error) {
 	abiParameters, err := tc.reservationRouter.ReservationParameters()
 	if err != nil {
-		return false, tc.reservationReadFailure(err)
+		return tc.unreadableReservationParameters(err)
 	}
 	parameters := convertReservationParametersFromAbiType(abiParameters)
 
@@ -2216,11 +2226,39 @@ func (tc *TbtcChain) ReservationVaultFeeReserveTbtcBaseUnits(
 // IsReservedDeposit returns true if the given deposit was revealed with
 // the reservation vault address and is therefore a reservation rather than
 // a default deposit.
+//
+// A Bridge deployed before the reservations upgrade has no isReservedDeposit,
+// so the read fails there. When the deployed code proves the Bridge predates
+// the reservations build (see reservationSurfaceAbsent), no deposit on it can
+// be reserved, so this method returns false with a nil error and logs a
+// warning: a client whose activation block is reached before the Bridge
+// upgrade would otherwise refuse every sweep. Any other failure, including a
+// deployment that could not be classified, is returned as an error.
 func (tc *TbtcChain) IsReservedDeposit(
 	depositKey *big.Int,
 ) (bool, error) {
 	isReserved, err := tc.bridge.IsReservedDeposit(depositKey)
 	if err != nil {
+		preReservations, classifyErr := tc.reservationSurfaceAbsent()
+		if classifyErr != nil {
+			return false, fmt.Errorf(
+				"cannot check if deposit [0x%x] is reserved: [%v]; the "+
+					"deployment could not be classified: [%v]",
+				depositKey,
+				err,
+				classifyErr,
+			)
+		}
+		if preReservations {
+			logger.Warnf(
+				"cannot check if deposit [0x%x] is reserved: [%v]; the "+
+					"Bridge has no reservation surface (it predates the "+
+					"reservations upgrade), so the deposit cannot be reserved",
+				depositKey,
+				err,
+			)
+			return false, nil
+		}
 		return false, fmt.Errorf(
 			"cannot check if deposit [0x%x] is reserved: [%v]",
 			depositKey,

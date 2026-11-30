@@ -68,7 +68,9 @@ type ReservationsActivationVaultReader interface {
 	// ReservationsVaultTrusted reports whether the Bridge trusts the
 	// reservation vault configured in the reservation parameters. It
 	// returns false with a nil error when no reservation vault is
-	// configured: reservations are then disabled on-chain.
+	// configured: reservations are then disabled on-chain. A
+	// reservations-build Bridge whose reservation router is not set yet
+	// cannot have a vault configured, so it reads the same way.
 	//
 	// An implementation returns ErrReservationsSurfaceUnavailable, and
 	// nothing else, when it has positively established that the Bridge has
@@ -256,12 +258,15 @@ var ErrReservationsSurfaceUnavailable = fmt.Errorf(
 // it by asking the chain rather than trusting the table:
 //
 //   - Window open: the per-deposit checks are authoritative and fail closed on
-//     their own, so the sweep is allowed.
+//     their own, so the sweep is allowed. They answer "not reserved" only for
+//     a deployment that provably predates reservations, the one deployment
+//     that cannot hold a reserved deposit.
 //   - Window closed, Bridge reports the reservation vault trusted:
 //     reservations are live on-chain while this client does not coordinate
 //     them, so the sweep is refused.
 //   - Window closed, Bridge reports no trusted vault: nothing on-chain is
-//     reserved, so the sweep is allowed.
+//     reserved, so the sweep is allowed. A reservations-build Bridge whose
+//     reservation router is not set yet reports this too.
 //   - Window closed, the reader returns ErrReservationsSurfaceUnavailable: the
 //     deployment provably predates reservations and therefore cannot hold a
 //     reserved deposit, so the sweep is allowed and the caller is told it is

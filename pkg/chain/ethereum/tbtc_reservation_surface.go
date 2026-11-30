@@ -25,6 +25,13 @@
 // implementation, which carries depositParameters()'s dispatch and not the
 // reservations one, and whose implementation, admin and beacon slots are all
 // zero. A reservations-build Bridge artifact carries the dispatch.
+//
+// A reservations-build Bridge can also prove that nothing is reserved yet:
+// until setReservationRouter runs, getReservationRouter() returns the zero
+// address and the fallback that serves reservationParameters() reverts. The
+// reservation vault can only be configured through that router, and a reveal
+// is reserved only when it names a non-zero reservation vault, so a Bridge
+// with no router holds no reserved deposit.
 
 package ethereum
 
@@ -34,6 +41,7 @@ import (
 	"fmt"
 	"unicode/utf8"
 
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 
 	"github.com/keep-network/keep-core/pkg/tbtc"
@@ -82,35 +90,90 @@ const (
 	push32Opcode = 0x7f
 )
 
-// reservationReadFailure classifies a failed reservation-parameters read.
+// unreadableReservationParameters decides what a failed reservation-parameters
+// read means for ReservationsVaultTrusted.
 //
 // It returns tbtc.ErrReservationsSurfaceUnavailable only when the deployed
 // code proves the Bridge predates the reservations build: no contract along
 // the Bridge's implementation chain dispatches the reservations-build selector,
 // and the chain ends at a contract with no implementation, admin or beacon of
-// its own. Everything else is an ordinary error, so the sweep gate refuses the
-// sweep: a reservations-build deployment whose read failed for any reason, and
-// equally every deployment whose code or proxy shape could not be read or
-// classified.
-func (tc *TbtcChain) reservationReadFailure(readErr error) error {
+// its own. It returns false with a nil error only when the deployment is the
+// reservations build and getReservationRouter() reads the zero address: such a
+// Bridge has no reservation vault, so reservations are not live on-chain.
+// Everything else is an ordinary error, so the sweep gate refuses the sweep: a
+// reservations-build deployment with a router whose read failed for any
+// reason, a router that could not be read, and every deployment whose code or
+// proxy shape could not be read or classified.
+func (tc *TbtcChain) unreadableReservationParameters(readErr error) (bool, error) {
 	preReservations, err := tc.reservationSurfaceAbsent()
 	if err != nil {
-		return fmt.Errorf(
+		return false, fmt.Errorf(
 			"cannot get reservation parameters: [%w]; the deployment could "+
 				"not be classified: [%v]",
 			readErr,
 			err,
 		)
 	}
-	if !preReservations {
-		return fmt.Errorf("cannot get reservation parameters: [%w]", readErr)
+	if preReservations {
+		return false, fmt.Errorf(
+			"%w: [%v]",
+			tbtc.ErrReservationsSurfaceUnavailable,
+			readErr,
+		)
 	}
 
-	return fmt.Errorf(
-		"%w: [%v]",
-		tbtc.ErrReservationsSurfaceUnavailable,
-		readErr,
+	router, err := tc.reservationRouterAddress()
+	if err != nil {
+		return false, fmt.Errorf(
+			"cannot get reservation parameters: [%w]; the reservation "+
+				"router could not be read: [%v]",
+			readErr,
+			err,
+		)
+	}
+	if router == (common.Address{}) {
+		return false, nil
+	}
+
+	return false, fmt.Errorf("cannot get reservation parameters: [%w]", readErr)
+}
+
+// reservationRouterAddress reads getReservationRouter() from the Bridge.
+//
+// It calls the selector directly instead of going through the Bridge binding:
+// the binding CI's build image regenerates from the published artifacts and
+// the vendored fallback fragments does not carry getReservationRouter, so a
+// binding method would compile against the committed binding and break that
+// build. A return value that is not a single ABI-encoded address is an error.
+func (tc *TbtcChain) reservationRouterAddress() (common.Address, error) {
+	bridgeAddress := tc.bridgeAddress
+	word, err := tc.client.CallContract(
+		context.Background(),
+		ethereum.CallMsg{
+			To:   &bridgeAddress,
+			Data: append([]byte(nil), reservationBuildSelector...),
+		},
+		nil,
 	)
+	if err != nil {
+		return common.Address{}, err
+	}
+	if len(word) != common.HashLength {
+		return common.Address{}, fmt.Errorf(
+			"getReservationRouter() returned %d bytes",
+			len(word),
+		)
+	}
+	for _, b := range word[:common.HashLength-common.AddressLength] {
+		if b != 0 {
+			return common.Address{}, fmt.Errorf(
+				"getReservationRouter() returned 0x%x, which is not an address",
+				word,
+			)
+		}
+	}
+
+	return common.BytesToAddress(word), nil
 }
 
 // reservationSurfaceAbsent reports whether the deployed contract at the

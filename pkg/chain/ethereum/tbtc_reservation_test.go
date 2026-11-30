@@ -966,6 +966,12 @@ func TestReservationsVaultTrustedClassifiesReadFailures(t *testing.T) {
 			client := newReservationFakeClient(t)
 			test.deploy(t, client)
 			client.setViewError(t, bridgeAddress, parametersSelector, test.readErr)
+			// A set router keeps every reservations-build case about a
+			// failed read on a live deployment; the unset router has its
+			// own test below.
+			client.setView(t, bridgeAddress, routerSelector(), func() []byte {
+				return addressWord(common.HexToAddress("0x00000000000000000000000000000000000000d1"))
+			})
 
 			chain := newReservationSurfaceChain(t, client, bridgeAddress)
 
@@ -1023,6 +1029,264 @@ func TestReservationsVaultTrustedReadsTrustedVault(t *testing.T) {
 	}
 	if !trusted {
 		t.Fatal("expected the Bridge to report the reservation vault trusted")
+	}
+}
+
+// routerSelector is the selector of getReservationRouter(), which the adapter
+// calls directly on the Bridge (see reservationRouterAddress).
+func routerSelector() [4]byte {
+	var selector [4]byte
+	copy(selector[:], reservationBuildSelector)
+	return selector
+}
+
+// addressWord ABI-encodes an address as a single 32-byte return value.
+func addressWord(address common.Address) []byte {
+	return common.LeftPadBytes(address.Bytes(), common.HashLength)
+}
+
+// deployReservationsBuild registers a reservations-build Bridge: a proxy at
+// bridgeAddress whose implementation dispatches the reservations-build
+// selector.
+func deployReservationsBuild(
+	client *reservationFakeClient,
+	bridgeAddress common.Address,
+	implementationAddress common.Address,
+) {
+	client.setCode(bridgeAddress, []byte{0x60, 0x80, 0x60, 0x40})
+	client.setCode(implementationAddress, reservationsBuildCode())
+	client.setImplementation(bridgeAddress, implementationAddress)
+}
+
+// TestReservationsVaultTrustedTreatsUnsetRouterAsNotLive pins the state
+// between the Bridge upgrade and setReservationRouter: the reservation getters
+// revert because the fallback has no router to delegate to, and
+// getReservationRouter() reads the zero address. No reservation vault can be
+// configured without the router, so reservations are not live and the sweep
+// gate must not refuse the sweep.
+func TestReservationsVaultTrustedTreatsUnsetRouterAsNotLive(t *testing.T) {
+	bridgeAddress := common.HexToAddress("0x00000000000000000000000000000000000000b4")
+	implementationAddress := common.HexToAddress("0x00000000000000000000000000000000000000c4")
+
+	routerABI := parseGenABI(t, tbtcabi.ReservationRouterABI)
+
+	client := newReservationFakeClient(t)
+	deployReservationsBuild(client, bridgeAddress, implementationAddress)
+	client.setViewError(
+		t,
+		bridgeAddress,
+		methodSelector(t, routerABI, "reservationParameters"),
+		errors.New("execution reverted: Reservation router not set"),
+	)
+	client.setView(t, bridgeAddress, routerSelector(), func() []byte {
+		return addressWord(common.Address{})
+	})
+
+	chain := newReservationSurfaceChain(t, client, bridgeAddress)
+
+	trusted, err := chain.ReservationsVaultTrusted()
+	if err != nil {
+		t.Fatalf("unexpected error: [%v]", err)
+	}
+	if trusted {
+		t.Fatal("expected no trusted reservation vault while the router is unset")
+	}
+	if calls := client.viewCallsFor(bridgeAddress, routerSelector()); calls != 1 {
+		t.Fatalf("expected one getReservationRouter() call, got %d", calls)
+	}
+}
+
+// TestReservationsVaultTrustedRouterReadFailures pins that only a router that
+// reads as the zero address clears a failed parameters read on a
+// reservations-build Bridge. A set router, a failed router read and a return
+// value that is not an address leave the reservation state unknown.
+func TestReservationsVaultTrustedRouterReadFailures(t *testing.T) {
+	bridgeAddress := common.HexToAddress("0x00000000000000000000000000000000000000b5")
+	implementationAddress := common.HexToAddress("0x00000000000000000000000000000000000000c5")
+
+	routerABI := parseGenABI(t, tbtcabi.ReservationRouterABI)
+
+	notAnAddress := addressWord(common.Address{})
+	notAnAddress[0] = 0x01
+
+	tests := map[string]func(t *testing.T, client *reservationFakeClient){
+		"router set": func(t *testing.T, client *reservationFakeClient) {
+			client.setView(t, bridgeAddress, routerSelector(), func() []byte {
+				return addressWord(common.HexToAddress("0x00000000000000000000000000000000000000d5"))
+			})
+		},
+		"router read fails": func(t *testing.T, client *reservationFakeClient) {
+			client.setViewError(
+				t,
+				bridgeAddress,
+				routerSelector(),
+				errors.New("Post \"https://rpc.example\": context deadline exceeded"),
+			)
+		},
+		"router read returns a short word": func(t *testing.T, client *reservationFakeClient) {
+			client.setView(t, bridgeAddress, routerSelector(), func() []byte {
+				return make([]byte, common.HashLength-1)
+			})
+		},
+		"router read returns a word that is not an address": func(t *testing.T, client *reservationFakeClient) {
+			client.setView(t, bridgeAddress, routerSelector(), func() []byte {
+				return notAnAddress
+			})
+		},
+	}
+
+	for name, router := range tests {
+		t.Run(name, func(t *testing.T) {
+			client := newReservationFakeClient(t)
+			deployReservationsBuild(client, bridgeAddress, implementationAddress)
+			client.setViewError(
+				t,
+				bridgeAddress,
+				methodSelector(t, routerABI, "reservationParameters"),
+				errors.New("execution reverted"),
+			)
+			router(t, client)
+
+			chain := newReservationSurfaceChain(t, client, bridgeAddress)
+
+			_, err := chain.ReservationsVaultTrusted()
+			if err == nil {
+				t.Fatal("expected the reservation state to stay unknown")
+			}
+			if errors.Is(err, tbtc.ErrReservationsSurfaceUnavailable) {
+				t.Fatalf("a reservations-build Bridge was classified as pre-reservations: [%v]", err)
+			}
+		})
+	}
+}
+
+// TestReservationsVaultTrustedSkipsRouterOnPreReservationsBridge pins that a
+// Bridge which provably predates reservations is classified from its code
+// alone: getReservationRouter() does not exist there, so the adapter must not
+// spend a call on it.
+func TestReservationsVaultTrustedSkipsRouterOnPreReservationsBridge(t *testing.T) {
+	bridgeAddress := common.HexToAddress("0x00000000000000000000000000000000000000b6")
+	implementationAddress := common.HexToAddress("0x00000000000000000000000000000000000000c6")
+
+	routerABI := parseGenABI(t, tbtcabi.ReservationRouterABI)
+
+	client := newReservationFakeClient(t)
+	client.setCode(bridgeAddress, []byte{0x60, 0x80, 0x60, 0x40})
+	client.setCode(implementationAddress, preReservationsCode(t))
+	client.setImplementation(bridgeAddress, implementationAddress)
+	client.setViewError(
+		t,
+		bridgeAddress,
+		methodSelector(t, routerABI, "reservationParameters"),
+		errors.New("execution reverted"),
+	)
+
+	chain := newReservationSurfaceChain(t, client, bridgeAddress)
+
+	_, err := chain.ReservationsVaultTrusted()
+	if !errors.Is(err, tbtc.ErrReservationsSurfaceUnavailable) {
+		t.Fatalf("expected ErrReservationsSurfaceUnavailable, got [%v]", err)
+	}
+	if calls := client.viewCallsFor(bridgeAddress, routerSelector()); calls != 0 {
+		t.Fatalf("expected no getReservationRouter() call, got %d", calls)
+	}
+}
+
+// TestIsReservedDepositOnUnreadableBridge pins the per-deposit check used once
+// the activation window is open. Only a Bridge that provably predates
+// reservations answers "not reserved" when the read fails; a reservations
+// build, or a deployment that cannot be classified, keeps the failure.
+func TestIsReservedDepositOnUnreadableBridge(t *testing.T) {
+	bridgeAddress := common.HexToAddress("0x00000000000000000000000000000000000000b7")
+	implementationAddress := common.HexToAddress("0x00000000000000000000000000000000000000c7")
+
+	bridgeABI := parseGenABI(t, tbtcabi.BridgeABI)
+	isReservedSelector := methodSelector(t, bridgeABI, "isReservedDeposit")
+
+	tests := map[string]struct {
+		deploy      func(t *testing.T, client *reservationFakeClient)
+		expectError bool
+	}{
+		"pre-reservations deployment": {
+			deploy: func(t *testing.T, client *reservationFakeClient) {
+				client.setCode(bridgeAddress, []byte{0x60, 0x80, 0x60, 0x40})
+				client.setCode(implementationAddress, preReservationsCode(t))
+				client.setImplementation(bridgeAddress, implementationAddress)
+			},
+		},
+		"reservations deployment": {
+			deploy: func(t *testing.T, client *reservationFakeClient) {
+				deployReservationsBuild(client, bridgeAddress, implementationAddress)
+			},
+			expectError: true,
+		},
+		"deployment that cannot be classified": {
+			deploy:      func(t *testing.T, client *reservationFakeClient) {},
+			expectError: true,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			client := newReservationFakeClient(t)
+			test.deploy(t, client)
+			client.setViewError(
+				t,
+				bridgeAddress,
+				isReservedSelector,
+				errors.New("execution reverted"),
+			)
+
+			chain := newReservationSurfaceChain(t, client, bridgeAddress)
+
+			reserved, err := chain.IsReservedDeposit(big.NewInt(42))
+			if test.expectError {
+				if err == nil {
+					t.Fatal("expected the reserved status to stay unknown")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: [%v]", err)
+			}
+			if reserved {
+				t.Fatal("a pre-reservations Bridge cannot hold a reserved deposit")
+			}
+		})
+	}
+}
+
+// TestIsReservedDepositReadsTheBridge pins that a successful read is returned
+// as is, without classifying the deployment.
+func TestIsReservedDepositReadsTheBridge(t *testing.T) {
+	bridgeAddress := common.HexToAddress("0x00000000000000000000000000000000000000b8")
+
+	bridgeABI := parseGenABI(t, tbtcabi.BridgeABI)
+
+	client := newReservationFakeClient(t)
+	client.setView(
+		t,
+		bridgeAddress,
+		methodSelector(t, bridgeABI, "isReservedDeposit"),
+		func() []byte {
+			return packOutputs(t, bridgeABI, "isReservedDeposit", true)
+		},
+	)
+
+	chain := newReservationSurfaceChain(t, client, bridgeAddress)
+
+	reserved, err := chain.IsReservedDeposit(big.NewInt(42))
+	if err != nil {
+		t.Fatalf("unexpected error: [%v]", err)
+	}
+	if !reserved {
+		t.Fatal("expected the Bridge's answer, reserved")
+	}
+	client.mu.Lock()
+	codeCalls := client.codeCalls[bridgeAddress]
+	client.mu.Unlock()
+	if codeCalls != 0 {
+		t.Fatalf("expected no code read on a successful check, got %d", codeCalls)
 	}
 }
 

@@ -169,7 +169,9 @@ type Chain interface {
 
 	// IsReservedDeposit returns true if the given deposit was revealed
 	// with the reservation vault address and is therefore a reservation
-	// rather than a default deposit.
+	// rather than a default deposit. On a Bridge that provably predates the
+	// reservation upgrade, where no deposit can be reserved, it returns
+	// false with a nil error.
 	IsReservedDeposit(depositKey *big.Int) (bool, error)
 
 	// ReservedDepositWallet returns the wallet public key hash to which the
