@@ -258,9 +258,11 @@ var ErrReservationsSurfaceUnavailable = fmt.Errorf(
 // it by asking the chain rather than trusting the table:
 //
 //   - Window open: the per-deposit checks are authoritative and fail closed on
-//     their own, so the sweep is allowed. They answer "not reserved" only for
-//     a deployment that provably predates reservations, the one deployment
-//     that cannot hold a reserved deposit.
+//     their own, so the sweep is allowed. Each check returns the Bridge's
+//     answer when the read succeeds. A read that fails refuses the sweep,
+//     unless the deployed code proves the Bridge predates reservations: no
+//     deposit can be reserved there, so the failed read answers "not
+//     reserved".
 //   - Window closed, Bridge reports the reservation vault trusted:
 //     reservations are live on-chain while this client does not coordinate
 //     them, so the sweep is refused.
@@ -276,10 +278,11 @@ var ErrReservationsSurfaceUnavailable = fmt.Errorf(
 //     "reservations are not live": that would sweep without the reserved
 //     check exactly when the client cannot see the chain's state.
 //
-// The pre-reservations case is the only exception, and it is a positive
-// finding about the deployment, not an inference from a failed read. Refusing
-// it would halt every sweep protocol-wide for a client cut over before the
-// Bridge upgrade, which is the ordering hazard the M1 release plan carries.
+// ErrReservationsSurfaceUnavailable is the only reader error that lets the
+// sweep through, and it is a positive finding about the deployment, not an
+// inference from a failed read. Refusing the sweep on it would halt every sweep
+// protocol-wide for a client cut over before the Bridge upgrade, which is the
+// ordering hazard the M1 release plan carries.
 func ReservationsSweepGate(
 	reservationsActive bool,
 	vaultReader ReservationsActivationVaultReader,
