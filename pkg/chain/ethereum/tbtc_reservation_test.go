@@ -1192,6 +1192,67 @@ func TestReservationsVaultTrustedSkipsRouterOnPreReservationsBridge(t *testing.T
 	}
 }
 
+// TestReservationsVaultTrustedIgnoresUnsetRouterOnUnclassifiedDeployment pins
+// that a zero router clears a failed parameters read only once the deployed
+// code proves the reservations build, which declares getReservationRouter()
+// itself. From a deployment that cannot be classified, a zero answer proves
+// nothing about the reservation surface, so the reservation state stays
+// unknown.
+func TestReservationsVaultTrustedIgnoresUnsetRouterOnUnclassifiedDeployment(t *testing.T) {
+	bridgeAddress := common.HexToAddress("0x00000000000000000000000000000000000000b9")
+	implementationAddress := common.HexToAddress("0x00000000000000000000000000000000000000c9")
+
+	routerABI := parseGenABI(t, tbtcabi.ReservationRouterABI)
+
+	tests := map[string]func(t *testing.T, client *reservationFakeClient){
+		"no code at the bridge address": func(t *testing.T, client *reservationFakeClient) {},
+		"unreadable implementation code": func(t *testing.T, client *reservationFakeClient) {
+			client.setCode(bridgeAddress, []byte{0x60, 0x80, 0x60, 0x40})
+			client.setImplementation(bridgeAddress, implementationAddress)
+			client.setCodeError(
+				implementationAddress,
+				errors.New("Post \"https://rpc.example\": context deadline exceeded"),
+			)
+		},
+		"beacon proxy": func(t *testing.T, client *reservationFakeClient) {
+			client.setCode(bridgeAddress, []byte{0x60, 0x80, 0x60, 0x40})
+			client.setSlot(
+				bridgeAddress,
+				eip1967BeaconSlot,
+				common.HexToHash(
+					"0x00000000000000000000000000000000000000000000000000000000000000be",
+				).Bytes(),
+			)
+		},
+	}
+
+	for name, deploy := range tests {
+		t.Run(name, func(t *testing.T) {
+			client := newReservationFakeClient(t)
+			deploy(t, client)
+			client.setViewError(
+				t,
+				bridgeAddress,
+				methodSelector(t, routerABI, "reservationParameters"),
+				errors.New("execution reverted: Reservation router not set"),
+			)
+			client.setView(t, bridgeAddress, routerSelector(), func() []byte {
+				return addressWord(common.Address{})
+			})
+
+			chain := newReservationSurfaceChain(t, client, bridgeAddress)
+
+			_, err := chain.ReservationsVaultTrusted()
+			if err == nil {
+				t.Fatal("expected the reservation state to stay unknown")
+			}
+			if errors.Is(err, tbtc.ErrReservationsSurfaceUnavailable) {
+				t.Fatalf("an unclassified deployment was classified as pre-reservations: [%v]", err)
+			}
+		})
+	}
+}
+
 // TestIsReservedDepositOnUnreadableBridge pins the per-deposit check used once
 // the activation window is open. Only a Bridge that provably predates
 // reservations answers "not reserved" when the read fails; a reservations
